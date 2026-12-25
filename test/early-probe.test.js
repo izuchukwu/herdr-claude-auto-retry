@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createMonitorState, processOneTick, restoreWait, savedWait } from '../src/monitor-core.js';
 import { DEFAULT_CONFIG, loadConfig } from '../src/config.js';
 import { isAlive } from '../src/registry.js';
-import { MODEL_DIALOG, RESUMED_SCREEN, WEEKLY_LIMIT_IDLE, WEEKLY_LIMIT_LINE, WEEKLY_LIMIT_MENU, afterLimit, withoutLimit } from './fixtures/screens.js';
+import { MODEL_DIALOG, RESUMED_SCREEN, WEEKLY_LIMIT_IDLE, WEEKLY_LIMIT_LINE, WEEKLY_LIMIT_MENU, afterLimit, rewrap, withoutLimit } from './fixtures/screens.js';
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -132,6 +132,8 @@ test('a session still on the limit, its menu, a prompt or the auto-continue bann
     [withoutLimit('● Done with the last step.', '', '❯ /usage', '  Current week (all models): 100% used'), 'idle'],
     [withoutLimit('● Older step.', '● Done with the last step.'), 'idle'],
     [withoutLimit('❯ /clear'), 'idle'],
+    [afterLimit('● How is Claude doing this session? (optional)', '  1: Bad    2: Fine   3: Good   0: Dismiss'), 'idle'],
+    [withoutLimit('● How is Claude doing this session? (optional)', '  1: Bad    2: Fine   3: Good   0: Dismiss'), 'idle'],
     [afterLimit('❯ continue', '', '● API Error: Connection error.'), 'idle'],
     [`${afterLimit('● Trying again.', '', '❯ more', WEEKLY_LIMIT_LINE)}`, 'idle'],
     [`${WEEKLY_LIMIT_IDLE}\n                                        ● high · /effort`, 'idle'],
@@ -180,6 +182,75 @@ test('a reply that is followed by a fresh limit does not clear', async () => {
   await d.tick();
   a.text = afterLimit('❯ /model', '  ⎿  Kept model as Opus 5.6');
   assert.ok((await d.run(MIN)).every((r) => r === 'waiting'));
+});
+
+// ------------------------------------------------------------ terminal width
+
+const LONG_REPLY = '● Finished the first part. The importer now reads every file in the folder, skips the ones it has already seen, and writes a short summary at the end so you can check the totals.';
+const long = (screen) => screen.replace('● Done with the last step.', LONG_REPLY);
+const WIDTHS = Array.from({ length: 91 }, (_, i) => 30 + i);
+
+test('no terminal width clears the wait, resizing either way, with or without the menu', async () => {
+  for (const [screen, status] of [[WEEKLY_LIMIT_IDLE, 'idle'], [WEEKLY_LIMIT_MENU, 'blocked'], [WEEKLY_LIMIT_MENU, 'idle']]) {
+    for (const widths of [WIDTHS, [...WIDTHS].reverse(), ...WIDTHS.flatMap((w) => [[120, w], [30, w]])]) {
+      const a = pane({ text: rewrap(long(screen), widths[0]), status });
+      const d = driver(a, PLAIN);
+      await d.tick();
+      for (const w of widths) {
+        a.text = rewrap(long(screen), w);
+        assert.ok((await d.run(8 * POLL)).every((r) => r === 'waiting'), `${status} ${widths[0]} to ${w}`);
+        assert.equal(d.state.resumeSeen, false);
+      }
+    }
+  }
+});
+
+test('an old reply re-wrapped by a resize is not new output, even with the limit out of view', async () => {
+  for (const from of [30, 120]) {
+    const a = pane({ text: rewrap(long(WEEKLY_LIMIT_IDLE), from), status: 'idle' });
+    const d = driver(a, PLAIN);
+    await d.tick();
+    for (const w of WIDTHS) {
+      a.text = rewrap(withoutLimit(LONG_REPLY), w);
+      assert.ok((await d.run(8 * POLL)).every((r) => r === 'waiting'), `${from} to ${w}`);
+    }
+  }
+});
+
+test('a real resume clears at every width, also after a resize', async () => {
+  for (const w of WIDTHS) {
+    for (const from of [w, 30, 120]) {
+      const a = pane({ text: rewrap(long(WEEKLY_LIMIT_IDLE), from), status: 'idle' });
+      const d = driver(a, PLAIN);
+      await d.tick();
+      a.text = rewrap(long(RESUMED_SCREEN), w);
+      assert.equal((await d.run(6 * POLL)).at(-1), 'user-continued', `${from} to ${w}`);
+    }
+  }
+});
+
+test('a limit that first appears at any width arms with the right reset time', async () => {
+  for (const w of WIDTHS) {
+    for (const [screen, status] of [[WEEKLY_LIMIT_IDLE, 'idle'], [WEEKLY_LIMIT_MENU, 'blocked']]) {
+      const d = driver(pane({ text: rewrap(long(screen), w), status }), PLAIN);
+      assert.equal(await d.tick(), 'waiting');
+      assert.equal(d.state.waitUntil, RESET, `${status} ${w}`);
+    }
+  }
+});
+
+test('auto-continue wording inside a reply neither holds the wait nor stops the probe', async () => {
+  const reply = ['● The banner says the session continues automatically once the limit resets.', '', '  It is set to continue automatically at 8pm.'];
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  const d = driver(a, PLAIN);
+  await d.tick();
+  a.text = afterLimit(...reply);
+  assert.equal((await d.run(6 * POLL)).at(-1), 'user-continued');
+
+  const b = pane({ text: withoutLimit(`${reply.join('\n')}\n${WEEKLY_LIMIT_LINE.replace('  ⎿  ', '\n')}`), status: 'idle' });
+  const e = driver(b, PROBING);
+  await e.run(31 * MIN);
+  assert.equal(b.probe.starts.length, 1);
 });
 
 // ------------------------------------------------------- monitor replacement

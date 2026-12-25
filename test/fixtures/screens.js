@@ -32,6 +32,30 @@ export const WEEKLY_LIMIT_MENU = [...LIMIT, ...MENU].join('\n');
 export const MODEL_DIALOG = [...LIMIT, ...MODEL].join('\n');
 export const RESUMED_SCREEN = afterLimit('❯ continue', '', ...RESUMED);
 
+// The same screen in a terminal `width` columns wide: text wraps at words with a hanging indent,
+// rules span the width, and the read window keeps the last `rows` lines.
+export function rewrap(screen, width, rows = 40) {
+  const out = [];
+  for (const line of screen.split('\n')) {
+    if (/^─{3,}/.test(line)) {
+      const name = line.replace(/^─+/, '');
+      out.push('─'.repeat(width - name.length) + name);
+      continue;
+    }
+    const lead = line.match(/^\s*(?:[●⏺⎿❯]\s+)?(?:\d\.\s+)?/)[0].slice(0, 12);
+    let row = lead;
+    for (const word of line.slice(lead.length).trim().split(/\s+/)) {
+      if (row.length > lead.length && `${row.trimEnd()} ${word}`.length > width) {
+        out.push(row.trimEnd());
+        row = ' '.repeat(lead.length);
+      }
+      row += `${word} `;
+    }
+    out.push(row.trimEnd());
+  }
+  return out.slice(-rows).join('\n');
+}
+
 // A real rate-limited pane: the error is the newest output; everything below is chrome.
 export function limitScreen(counter) {
   return [

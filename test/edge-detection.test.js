@@ -262,13 +262,16 @@ test('a narrow terminal wrapping the banner before the "· resets" clause', () =
   assert.equal(classifyLimit(text), 'reset');
 });
 
-test('a narrow terminal wrapping the banner between "resets" and the time', { todo: 'isRateLimited returns false; RESET_PATTERNS require the digits on the same line as "resets", so a 40-column wrap hides a real limit' }, () => {
+test('a narrow terminal wrapping the banner between "resets" and the time', () => {
   const text = pane(
     "⏺ You've hit your session limit · resets",
     '  3:00pm (America/Chicago) · /upgrade to',
     '  keep using Claude Code',
+    '',
+    '─'.repeat(43),
   );
   assert.equal(classifyLimit(text), 'reset');
+  assert.match(findRateLimitMessage(text), /resets 3:00pm \(America\/Chicago\)/);
 });
 
 test('a task list between the block and the input box does not hide the limit (D18)', () => {

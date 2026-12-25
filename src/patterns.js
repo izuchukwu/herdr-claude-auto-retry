@@ -47,9 +47,9 @@ const TRANSIENT_PATTERNS = [
 
 const WINDOW = 6;
 
-const LIMIT_MENU_QUESTION = /what do you want to do\?/i;
-const LIMIT_MENU_OPTION = /stop and wait for limit|upgrade your plan|add funds to continue/i;
-const AUTO_CONTINUE = /\b(?:set to continue|continuing|continues) automatically\b|\bcontinuing shortly\b/i;
+const LIMIT_MENU_QUESTION = /what\s+do\s+you\s+want\s+to\s+do\?/i;
+const LIMIT_MENU_OPTION = /stop\s+and\s+wait\s+for\s+limit|upgrade\s+your\s+plan|add\s+funds\s+to\s+continue/i;
+const AUTO_CONTINUE = /\b(?:set\s+to\s+continue|continuing|continues)\s+automatically\b|\bcontinuing\s+shortly\b/i;
 
 const TABLE_ROW_SEPARATORS = /[│┃|]/g;
 const TABLE_ROW_START = /^\s*[│┃|]/;
@@ -59,11 +59,12 @@ function isTableRow(line) {
   return (line.match(TABLE_ROW_SEPARATORS) || []).length >= 3;
 }
 
-const OUTPUT_LINE = /^(?:\s*[⏺⎿]|●\s)/u;
-const AGENT_LINE = /^(?:\s*⏺|●\s)/u;
+const OUTPUT_LINE = /^(?:\s*[⏺⎿]|●\s)(?!\s*How (?:well )?is Claude\b)/u;
+const AGENT_LINE = /^(?:\s*⏺|●\s)(?!\s*How (?:well )?is Claude\b)/u;
 const AGENT_ERROR_LINE = /^\s*[⏺●]\s*API Error\b/iu;
 const NON_OUTPUT_LINE = /^(?:\s*[⏺⎿❯>]|●\s)/u;
 const PROMPT_LINE = /^\s*[❯>]/u;
+const RULE_LINE = /^\s*─{3,}/u;
 const THINKING_LINE = /^\s*\S{0,2}\s*\w+\s+for\s+\d+m?\s?\d*s\b/i;
 
 function outputBlockBounds(lines) {
@@ -89,8 +90,33 @@ export function agentErrorBlock(text) {
   return TRANSIENT_PATTERNS.some((p) => p.test(first)) ? block : null;
 }
 
+const WRAP_SLACK = 12;
+const SEEN_CHARS = 16;
+
+function unwrap(raw) {
+  const rules = raw.filter((l) => RULE_LINE.test(l));
+  if (rules.length === 0) return raw;
+  const width = Math.max(...rules.map((l) => l.trimEnd().length));
+  const lines = [];
+  let open = false;
+  let last = '';
+  for (const row of raw) {
+    const starts = OUTPUT_LINE.test(row);
+    const words = row.trim().split(/\s+/);
+    const breaks = !row.trim() || NON_OUTPUT_LINE.test(row) || THINKING_LINE.test(row) || RULE_LINE.test(row) || isTableRow(row);
+    if (open && !breaks && last.trimEnd().length + 1 + words[0].length > width - WRAP_SLACK) {
+      lines[lines.length - 1] += ` ${words.join(' ')}`;
+    } else {
+      open = starts || (open && !breaks);
+      lines.push(row);
+    }
+    last = row;
+  }
+  return lines;
+}
+
 function toLines(text) {
-  return Array.isArray(text) ? text : stripAnsi(text).split('\n');
+  return Array.isArray(text) ? text : unwrap(stripAnsi(text).split('\n'));
 }
 
 export function latestOutputBlock(text) {
@@ -114,7 +140,13 @@ export function isLimitMenu(text) {
 }
 
 export function isAutoContinuing(text) {
-  return AUTO_CONTINUE.test(liveRegion(toLines(text)).join('\n'));
+  let inAgentBlock = false;
+  const region = liveRegion(toLines(text)).filter((l) => {
+    if (AGENT_LINE.test(l)) inAgentBlock = true;
+    else if (l.trim() !== '' && !/^ {2,}[^\s⎿]/u.test(l)) inAgentBlock = false;
+    return !inAgentBlock;
+  });
+  return AUTO_CONTINUE.test(region.join('\n'));
 }
 
 function compile(customPatterns) {
@@ -152,11 +184,13 @@ function limitedIn(lines, customPatterns) {
   return lines.some((_, i) => isLimitLine(lines, i));
 }
 
+const bulletKey = (line) => line.replace(/[^\p{L}\p{N}]/gu, '').slice(0, SEEN_CHARS);
+
 export function limitOnScreen(text, customPatterns = []) {
   const lines = toLines(text);
   const custom = compile(customPatterns);
   const at = lines.findLastIndex((l, i) => !PROMPT_LINE.test(l) && (isLimitLine(lines, i) || custom.some((p) => p.test(l))));
-  const bullets = (part) => part.filter((l) => AGENT_LINE.test(l) && !AGENT_ERROR_LINE.test(l)).map((l) => l.trim());
+  const bullets = (part) => part.filter((l) => AGENT_LINE.test(l) && !AGENT_ERROR_LINE.test(l)).map(bulletKey);
   return { shown: at >= 0, before: bullets(lines.slice(0, at + 1)), after: bullets(lines.slice(at + 1)) };
 }
 

@@ -9,6 +9,7 @@ Notable changes, newest first. This project follows [Semantic Versioning](https:
 - A draft in the input box is never typed into, submitted or cleared. The resume is tried again later.
 - Escape is sent only to close the usage-limit menu.
 - A resume that was held back is no longer reported as `resumed` and does not count towards `maxRetries`.
+- A limit is recognized, with its full reset time, at any terminal width. Previously a narrow terminal could split the line, which hid the limit, lost part of the reset time, or ended the wait early.
 - A monitor that restarts, or a machine that reboots, no longer forgets a usage-limit wait.
 - A session that you resume before the reset time is noticed about 30 seconds after Claude's first new output and reported as `cleared`. Previously the monitor did not look at the pane again until the reset time, which can be days away for a weekly limit.
 - Optional `earlyProbeCommand` and `earlyProbeMinutes` check in the background whether the account works again before the reset time, and resume the session if it does. Off by default. With probing on, an open limit menu no longer stops the resume.
