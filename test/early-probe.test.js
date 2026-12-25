@@ -7,10 +7,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { createMonitorState, processOneTick } from '../src/monitor-core.js';
+import { createMonitorState, processOneTick, restoreWait, savedWait } from '../src/monitor-core.js';
 import { DEFAULT_CONFIG, loadConfig } from '../src/config.js';
 import { isAlive } from '../src/registry.js';
-import { RESUMED_SCREEN, WEEKLY_LIMIT_IDLE, WEEKLY_LIMIT_LINE, WEEKLY_LIMIT_MENU } from './fixtures/screens.js';
+import { MODEL_DIALOG, RESUMED_SCREEN, WEEKLY_LIMIT_IDLE, WEEKLY_LIMIT_LINE, WEEKLY_LIMIT_MENU, afterLimit, withoutLimit } from './fixtures/screens.js';
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -39,13 +39,13 @@ function fakeProbe() {
 
 function pane({ text = WEEKLY_LIMIT_MENU, status = 'blocked', claude = true } = {}) {
   const a = {
-    text, status, claude, sentAt: [], clock: 0, probe: fakeProbe(), onRecover: () => {},
+    text, status, claude, sentAt: [], clock: 0, sends: true, probe: fakeProbe(), onRecover: () => {},
     exists: () => true,
     eligible: () => ['idle', 'blocked', 'done'].includes(a.status),
     blocked: () => a.status === 'blocked',
     isClaude: async () => a.claude,
     read: async () => a.text,
-    recover: async () => { a.sentAt.push(a.clock); a.onRecover(); },
+    recover: async () => { a.sentAt.push(a.clock); a.onRecover(); return a.sends; },
   };
   return a;
 }
@@ -119,10 +119,22 @@ test('one clean, blank or failed read never clears the wait', async () => {
 test('a session still on the limit, its menu, a prompt or the auto-continue banner is not cleared', async () => {
   const prompt = `${RESUMED_SCREEN}\n  Do you want to proceed?\n  1. Yes\n  2. No`;
   const menuOnly = WEEKLY_LIMIT_MENU.replace(WEEKLY_LIMIT_LINE, '');
-  const banner = '❯ next item\n\nUsage limit reached · continuing automatically at 8pm · esc to cancel';
+  const banner = afterLimit('Usage limit reached · set to continue automatically at Dec 27, 8pm');
   for (const [text, status] of [
     [WEEKLY_LIMIT_IDLE, 'idle'], [WEEKLY_LIMIT_IDLE, 'working'], [WEEKLY_LIMIT_MENU, 'blocked'],
-    [WEEKLY_LIMIT_MENU, 'idle'], [menuOnly, 'idle'], [prompt, 'blocked'], [banner, 'idle'],
+    [WEEKLY_LIMIT_MENU, 'idle'], [menuOnly, 'idle'], [prompt, 'blocked'], [banner, 'idle'], [MODEL_DIALOG, 'blocked'],
+    [`${RESUMED_SCREEN}\nUsage limit reached again · set to continue automatically at Dec 27, 8pm`, 'idle'],
+    // Local commands, dialogs and spinner tips hide the limit's block without the session having resumed.
+    [afterLimit('❯ /model', '  ⎿  Kept model as Opus 5.6'), 'idle'],
+    [afterLimit('! ls', '  ⎿  README.md'), 'idle'],
+    [afterLimit('❯ /config', '  ⎿  Settings dialog dismissed'), 'idle'],
+    [afterLimit('❯ continue', '', '✢ Sprouting… (12s · ↓ 1k tokens)', '  ⎿  Tip: Use /btw to ask a side question'), 'working'],
+    [withoutLimit('● Done with the last step.', '', '❯ /usage', '  Current week (all models): 100% used'), 'idle'],
+    [withoutLimit('● Older step.', '● Done with the last step.'), 'idle'],
+    [withoutLimit('❯ /clear'), 'idle'],
+    [afterLimit('❯ continue', '', '● API Error: Connection error.'), 'idle'],
+    [`${afterLimit('● Trying again.', '', '❯ more', WEEKLY_LIMIT_LINE)}`, 'idle'],
+    [`${WEEKLY_LIMIT_IDLE}\n                                        ● high · /effort`, 'idle'],
   ]) {
     const a = pane();
     const d = driver(a, PLAIN);
@@ -142,6 +154,75 @@ test('menu wording in older scrollback does not hold a resumed session', async (
   a.text = `What do you want to do?\n  3. Upgrade your plan\n${RESUMED_SCREEN}`;
   a.status = 'idle';
   assert.ok((await d.run(MIN)).includes('user-continued'));
+});
+
+test('new output clears the wait with the limit scrolled away, even once its bullet has scrolled away too', async () => {
+  for (const bullet of ['●', '⏺']) {
+    const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+    const d = driver(a, PLAIN);
+    await d.tick();
+    a.status = 'working';
+    a.text = withoutLimit(`${bullet} A new reply.`);
+    assert.equal(await d.tick(), 'waiting');
+    a.text = withoutLimit(...Array(30).fill('  its long body'));
+    const seen = await d.run(5 * POLL);
+    assert.equal(seen.at(-1), 'user-continued', bullet);
+  }
+});
+
+test('a reply that is followed by a fresh limit does not clear', async () => {
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  const d = driver(a, PLAIN);
+  await d.tick();
+  a.text = RESUMED_SCREEN;
+  await d.run(4 * POLL);
+  a.text = `${withoutLimit('● A new reply.')}\n${WEEKLY_LIMIT_IDLE}`;
+  await d.tick();
+  a.text = afterLimit('❯ /model', '  ⎿  Kept model as Opus 5.6');
+  assert.ok((await d.run(MIN)).every((r) => r === 'waiting'));
+});
+
+// ------------------------------------------------------- monitor replacement
+
+test('a replacement monitor picks the wait up without announcing it again', async () => {
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  const first = driver(a, PLAIN);
+  await first.tick();
+  const saved = JSON.parse(JSON.stringify(savedWait(first.state)));
+  const next = createMonitorState();
+  restoreWait(next, saved, T0);
+  const d = driver(a, PLAIN, next);
+  assert.equal(await d.tick(), 'waiting');
+  assert.equal(next.lastRateLimitMessage, null);
+  assert.equal(next.waitUntil, RESET);
+  a.text = withoutLimit('● Older step.', '● Done with the last step.');
+  assert.ok((await d.run(MIN)).every((r) => r === 'waiting'), 'a redraw that drops the limit line is not a resume');
+  a.text = withoutLimit('● Done with the last step.', '● A new reply.');
+  assert.ok((await d.run(MIN)).includes('user-continued'));
+  assert.equal(savedWait(next), null);
+});
+
+test('a saved wait follows the session to a new terminal, and never leaves a pane that is still open', async () => {
+  process.env.HERDR_PLUGIN_STATE_DIR = mkdtempSync(join(tmpdir(), 'car-waits-'));
+  try {
+    const { saveWait, takeWait, removeWait } = await import('../src/waits.js');
+    const p = (terminal_id, session, cwd = '/x') => ({ terminal_id, cwd, ...(session ? { agent_session: { value: session } } : {}) });
+    const wait = { waitUntil: RESET, seen: ['abc'], resumeSeen: false };
+    saveWait(p('t1', 's1'), wait);
+    assert.deepEqual(takeWait(p('t1', 's1'), [p('t1')], T0), wait, 'the same terminal');
+    assert.equal(takeWait(p('t2', 's1'), [p('t1'), p('t2')], T0), null, 'its pane is still open');
+    assert.equal(takeWait(p('t2', 's2'), [p('t2')], T0), null, 'another session');
+    assert.equal(takeWait(p('t2', null, '/y'), [p('t2')], T0), null, 'another directory');
+    assert.deepEqual(takeWait(p('t2', 's1', '/y'), [p('t2')], T0), wait, 'the same session after a reboot');
+    assert.deepEqual(takeWait(p('t3', null, '/y'), [p('t3')], T0), wait, 'the same directory while the session id is unknown');
+    assert.equal(takeWait(p('t2', 's1', '/y'), [p('t2'), p('t3')], T0), null, 'it moved, it was not copied');
+    removeWait('t3');
+    assert.equal(takeWait(p('t3'), [p('t3')], T0), null);
+    saveWait(p('t1', 's1'), wait);
+    assert.equal(takeWait(p('t1', 's1'), [p('t1')], RESET + 8 * 24 * HOUR), null, 'forgotten a week after the reset');
+  } finally {
+    delete process.env.HERDR_PLUGIN_STATE_DIR;
+  }
 });
 
 // -------------------------------------------------------------- early probe
@@ -212,7 +293,8 @@ test('a probe slower than its interval is never overlapped', async () => {
 
 test('a pass is not typed into a working pane, a prompt, a blank read or a non-Claude pane', async () => {
   for (const change of [
-    { status: 'working' }, { text: WEEKLY_LIMIT_IDLE, status: 'blocked' }, { text: null }, { claude: false },
+    { status: 'working' }, { text: WEEKLY_LIMIT_IDLE, status: 'blocked' }, { text: null }, { claude: false }, { text: MODEL_DIALOG },
+    { text: afterLimit('Continuing automatically at Dec 27, 8pm'), status: 'idle' },
   ]) {
     const a = pane();
     const d = driver(a, PROBING);
@@ -222,6 +304,73 @@ test('a pass is not typed into a working pane, a prompt, a blank read or a non-C
     assert.equal(await d.tick(), 'waiting', JSON.stringify(change));
     assert.equal(a.sentAt.length, 0);
   }
+});
+
+test('a pass right after a send at the reset does not send again', async () => {
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  const d = driver(a, PROBING);
+  await d.run(30 * MIN + POLL);
+  d.state.waitUntil = d.now() + POLL;
+  assert.equal(await d.tick(), 'retried');
+  a.probe.finish(true);
+  assert.ok((await d.run(5 * POLL)).every((r) => r === 'waiting'));
+  assert.equal(a.sentAt.length, 1);
+});
+
+test('at the reset, a limit hidden behind local output is still resumed, and a spinner tip does not clear it', async () => {
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  const d = driver(a, PLAIN);
+  await d.tick();
+  a.text = afterLimit('❯ /model', '  ⎿  Kept model as Opus 5.6');
+  d.state.waitUntil = d.now() + POLL;
+  assert.equal(await d.tick(), 'retried');
+  a.status = 'working';
+  a.text = afterLimit('❯ continue', '', '✢ Sprouting… (12s · ↓ 1k tokens)', '  ⎿  Tip: Use /btw to ask a side question');
+  assert.ok((await d.run(2 * MIN)).every((r) => r === 'waiting'));
+  a.text = RESUMED_SCREEN;
+  assert.ok((await d.run(MIN)).includes('user-continued'));
+  assert.equal(a.sentAt.length, 1);
+});
+
+test('a server-error nudge that never pressed Enter is not reported or counted', async () => {
+  const a = pane({ text: 'API Error: 529 Overloaded', status: 'idle' });
+  a.sends = false;
+  const d = driver(a, PLAIN);
+  const seen = await d.run(5 * MIN);
+  assert.ok(seen.includes('withheld') && !seen.includes('retried'));
+  assert.equal(d.state.nudges, 0);
+});
+
+test('a resume that never pressed Enter is not reported or counted, and waits for the next interval', async () => {
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  a.sends = false;
+  const d = driver(a, { ...PROBING, maxRetries: 1 });
+  const seen = [];
+  for (let i = 0; i < (91 * MIN) / POLL; i++) {
+    seen.push(await d.tick());
+    if (a.probe._running) a.probe.finish(true);
+  }
+  assert.equal(seen.filter((r) => r === 'withheld').length, 3, 'one try per interval');
+  assert.ok(!seen.includes('early-resume'));
+  assert.equal(d.state.waitUntil, RESET);
+  d.state.waitUntil = d.now() + POLL;
+  const late = await d.run(5 * MIN);
+  assert.ok(late.includes('withheld') && !late.includes('max-retries') && !late.includes('retried'));
+  assert.equal(d.state.attempts, 0);
+  a.sends = true;
+  assert.ok((await d.run(MIN + POLL)).includes('retried'));
+});
+
+test('with the limit gone from the screen, a passing probe ends the wait without typing', async () => {
+  const a = pane({ text: WEEKLY_LIMIT_IDLE, status: 'idle' });
+  const d = driver(a, PROBING);
+  await d.tick();
+  a.text = withoutLimit('❯ /clear');
+  assert.ok((await d.run(30 * MIN)).every((r) => r === 'waiting'));
+  assert.equal(a.probe.starts.length, 1);
+  a.probe.finish(true);
+  assert.equal(await d.tick(), 'user-continued');
+  assert.equal(a.sentAt.length, 0);
 });
 
 test('an early resume just before the reset keeps the usual gap before the next send', async () => {
@@ -370,11 +519,12 @@ function setup(config, screen) {
   writeFileSync(join(dirs.config, 'claude-auto-retry.json'), JSON.stringify({
     pollIntervalSeconds: 1, menuDismissDelayMs: 0, submitDelayMs: 0, retryMessage: 'continue', notifyCommand: [notify], ...config,
   }));
+  let terminal = 't1';
   const setScreen = (s) => writeFileSync(files.pane, JSON.stringify({
-    panes: [{ pane_id: 'w1:p1', terminal_id: 't1', agent: 'claude', agent_status: s.status, cwd: '/x/proj' }], screen: s,
+    panes: [{ pane_id: 'w1:p1', terminal_id: terminal, agent: 'claude', agent_status: s.status, cwd: '/x/proj' }], screen: s,
   }));
   setScreen(screen);
-  const proc = spawn(process.execPath, [MAIN, 'monitor', 't1', 'w1:p1'], {
+  const spawnMonitor = (id) => spawn(process.execPath, [MAIN, 'monitor', id, 'w1:p1'], {
     stdio: 'ignore',
     env: {
       ...process.env, HERDR_BIN_PATH: join(here, 'fixtures', 'fake-herdr.js'), HERDR_PLUGIN_ROOT: dirname(here),
@@ -382,9 +532,11 @@ function setup(config, screen) {
       FAKE_HERDR_STATE: files.pane, FAKE_HERDR_SENDS: files.sends,
     },
   });
+  const proc = spawnMonitor('t1');
   const lines = (f) => readFileSync(f, 'utf8').split('\n').filter(Boolean);
   return {
     root, proc, setScreen,
+    restart: () => spawnMonitor('t1'), restartAs: (id) => { terminal = id; setScreen(JSON.parse(readFileSync(files.pane, 'utf8')).screen); return spawnMonitor(id); },
     screen: () => JSON.parse(readFileSync(files.pane, 'utf8')).screen,
     events: () => lines(files.events),
     typed: () => lines(files.sends).map((l) => JSON.parse(l)).filter((c) => c[0] === 'send-text'),
@@ -398,9 +550,12 @@ function setup(config, screen) {
 
 const LIMITED = {
   status: 'blocked', vim: false, mode: 'insert', input: '', submitted: [],
-  transcript: ["⏺ You've hit your weekly limit · resets in 90 hours · out of usage credits", '', 'What do you want to do?', '  1. Stop and wait for limit to reset'],
+  transcript: ['● Done with the last step.', '', "  ⎿  You've hit your weekly limit · resets in 90 hours · out of usage credits"],
+  dialog: ['  What do you want to do?', '', '  ❯ 1. Stop and wait for limit to reset', '    3. Add funds to continue with usage credits', '', '  enter to confirm · esc to cancel'],
 };
-const RESUMED = { ...LIMITED, status: 'working', transcript: ['⏺ Picking up at the next item.'] };
+const RESUMED = { ...LIMITED, status: 'working', transcript: [...LIMITED.transcript, '', '● Picking up at the next item.'] };
+const OTHER_DIALOG = ['  Switch model?', '', '  ❯ 1. Yes, switch', '    2. No, go back', '', '  enter to confirm · esc to cancel'];
+const PASS_NOW = { earlyProbeCommand: ['/bin/sh', '-c', 'exit 0'], earlyProbeMinutes: 0.02 };
 
 test('monitor: a manual resume days before the reset emits cleared, and the limit once', async () => {
   const t = setup({}, LIMITED);
@@ -446,4 +601,41 @@ test('monitor: stopping it takes a running probe with it', async () => {
     t.proc.kill('SIGTERM');
   }
   assert.ok(await waitFor(() => !isAlive(pid)));
+});
+
+test('monitor: Escape failing, another dialog, or a failing read never gets Enter or a resumed event', async () => {
+  for (const fault of [{ escFails: true }, { dialogAfterEsc: OTHER_DIALOG }, { readFailsOnceTyped: true }]) {
+    const t = setup(PASS_NOW, { ...LIMITED, ...fault });
+    try {
+      const keys = () => readFileSync(join(t.root, 'sends.log'), 'utf8');
+      assert.ok(await waitFor(() => (fault.readFailsOnceTyped ? t.typed().length > 0 : keys().includes('"esc"'))), JSON.stringify(fault));
+      await sleep(4000);
+      assert.ok(!keys().includes('"enter"'), JSON.stringify(fault));
+      assert.equal(t.screen().confirmed || 0, 0);
+      assert.deepEqual(t.events(), ['limit:']);
+    } finally {
+      t.proc.kill('SIGTERM');
+    }
+  }
+});
+
+test('monitor: a session resumed while no monitor ran is still cleared, on the same or a new terminal', async () => {
+  for (const reboot of [false, true]) {
+    const t = setup({}, LIMITED);
+    let second = null;
+    try {
+      assert.ok(await waitFor(() => t.events().includes('limit:') && existsSync(join(t.root, 'state', 'waits'))));
+      const gone = new Promise((r) => t.proc.on('exit', r));
+      t.proc.kill('SIGTERM');
+      await gone;
+      t.setScreen(RESUMED);
+      second = reboot ? t.restartAs('t2') : t.restart();
+      assert.ok(await waitFor(() => t.events().includes('cleared:'), 40_000), `reboot: ${reboot}`);
+      assert.deepEqual(t.events(), ['limit:', 'cleared:']);
+      assert.ok(await waitFor(() => readdirSync(join(t.root, 'state', 'waits')).length === 0), 'and the saved wait is gone');
+    } finally {
+      t.proc.kill('SIGTERM');
+      second?.kill('SIGTERM');
+    }
+  }
 });

@@ -5,6 +5,8 @@
 // text lands on the input line (vim NORMAL mode eats the first character and enters
 // INSERT, as the real editor does), Escape enters NORMAL in vim mode and dismisses a
 // menu, ctrl+u clears the line in INSERT, Enter submits into `screen.submitted`.
+// While `status` is blocked, `screen.dialog` (lines) replaces the input box and Enter counts as
+// `screen.confirmed`. Failures: `escFails`, `dialogAfterEsc` (lines), `readFailsOnceTyped`.
 
 import { readFileSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
 
@@ -42,6 +44,7 @@ function recordSend(kind, rest) {
 function render(sc) {
   const lines = [...sc.transcript, ''];
   if (sc.status === 'working') lines.push('✻ Cooking… (3s · ↓ 1.2k tokens)', '');
+  if (sc.status === 'blocked' && sc.dialog) return [...lines, '─'.repeat(40), ...sc.dialog].join('\n');
   lines.push('─'.repeat(40), `❯ ${sc.input || ''}`.trimEnd(), '─'.repeat(40), '  Opus 5 (1M context)  |  ctx 12%');
   if (sc.vim && sc.mode === 'insert') lines.push('  -- INSERT --');
   return lines.join('\n');
@@ -63,13 +66,14 @@ if (group === 'pane' && cmd === 'read') {
     process.stdout.write(s.read || '');
     process.exit(0);
   }
+  if (sc.readFailsOnceTyped && sc.input) err('read_failed', 'read failed');
   const n = Number(rest[rest.indexOf('--lines') + 1]) || 40;
   process.stdout.write(render(sc).split('\n').slice(-n).join('\n'));
   process.exit(0);
 }
 if (group === 'pane' && cmd === 'send-text') {
   recordSend('send-text', rest);
-  if (sc) {
+  if (sc && sc.status !== 'blocked') {
     let text = rest[1] || '';
     if (sc.vim && sc.mode === 'normal') {
       text = text.slice(1);
@@ -84,9 +88,12 @@ if (group === 'pane' && cmd === 'send-keys') {
   recordSend('send-keys', rest);
   if (sc) {
     for (const key of rest.slice(1)) {
+      if (sc.status === 'blocked' && key === 'enter') sc.confirmed = (sc.confirmed || 0) + 1;
+      if (sc.status === 'blocked' && (key !== 'esc' || sc.escFails)) continue;
       if (key === 'esc') {
         if (sc.vim) sc.mode = 'normal';
-        if (sc.status === 'blocked') sc.status = 'idle';
+        if (sc.dialogAfterEsc) sc.dialog = sc.dialogAfterEsc;
+        else if (sc.status === 'blocked') sc.status = 'idle';
       } else if (key === 'ctrl+u') {
         if (!sc.vim || sc.mode === 'insert') sc.input = '';
       } else if (key === 'enter' && sc.input) {

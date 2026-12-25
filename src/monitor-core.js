@@ -1,8 +1,9 @@
 
 import { createHash } from 'node:crypto';
-import { stripAnsi, classifyLimit, findRateLimitMessage, agentErrorBlock, limitInLatestBlock, latestOutputBlock, isLimitMenu, isAutoContinuing } from './patterns.js';
+import { stripAnsi, classifyLimit, findRateLimitMessage, agentErrorBlock, limitInLatestBlock, latestOutputBlock, isLimitMenu, isAutoContinuing, limitOnScreen } from './patterns.js';
 import { parseResetTime, calculateWaitMs } from './time-parser.js';
 import { earlyProbeEnabled } from './probe.js';
+import { readInputLine } from './recovery.js';
 
 export const CLEAR_POLLS = 6;
 const RESEND_GAP_MS = 30_000;
@@ -13,6 +14,7 @@ export function createMonitorState(carried) {
     lastRateLimitMessage: null, lastKind: null, lastStuck: false,
     nudges: 0, frozenMs: 0, stuckSig: null, lastTickAt: 0,
     armSig: null, clearPolls: 0, lastProbeAt: 0, lastSentAt: 0,
+    seen: [], resumeSeen: false,
   };
   if (!carried || typeof carried !== 'object') return state;
   if (Number.isFinite(carried.nudges) && carried.nudges >= 0) state.nudges = Math.floor(carried.nudges);
@@ -76,8 +78,35 @@ function endEpisode(state) {
   state.nudges = 0;
   state.lastStuck = false;
   state.clearPolls = 0;
+  state.resumeSeen = false;
   clearStuck(state);
   return 'user-continued';
+}
+
+const digest = (line) => createHash('sha1').update(line).digest('hex').slice(0, 12);
+
+export function savedWait(state) {
+  if (state.status !== 'waiting' || state.lastKind !== 'reset') return null;
+  return { waitUntil: state.waitUntil, seen: state.seen, resumeSeen: state.resumeSeen };
+}
+
+export function restoreWait(state, wait, now = Date.now()) {
+  if (!wait || !Number.isFinite(wait.waitUntil)) return;
+  state.status = 'waiting';
+  state.lastKind = 'reset';
+  state.waitUntil = wait.waitUntil;
+  state.seen = Array.isArray(wait.seen) ? wait.seen : [];
+  state.resumeSeen = wait.resumeSeen === true;
+  state.lastProbeAt = now;
+}
+
+function noteResume(state, limit) {
+  if (limit.shown && limit.after.length === 0) {
+    state.seen = limit.before.map(digest);
+    state.resumeSeen = false;
+  } else if (limit.after.length > 0 && (limit.shown || !state.seen.includes(digest(limit.after.at(-1))))) {
+    state.resumeSeen = true;
+  }
 }
 
 async function tickBeforeReset(state, adapter, config, now) {
@@ -89,10 +118,11 @@ async function tickBeforeReset(state, adapter, config, now) {
     return 'waiting';
   }
 
-  const limited = classifyLimit(stripped, config.customPatterns, config.customTransientPatterns) === 'reset';
+  const limit = limitOnScreen(stripped, config.customPatterns);
   const menu = isLimitMenu(stripped);
   const held = isAutoContinuing(stripped);
-  if (!limited && !blocked && !menu && !held) {
+  noteResume(state, limit);
+  if (state.resumeSeen && !blocked && !menu && !held) {
     state.clearPolls++;
     return state.clearPolls >= CLEAR_POLLS ? endEpisode(state) : 'waiting';
   }
@@ -100,13 +130,16 @@ async function tickBeforeReset(state, adapter, config, now) {
 
   if (!adapter.probe || !earlyProbeEnabled(config)) return 'waiting';
   const passed = adapter.probe.takePass();
-  if (!limited || held || !adapter.eligible() || (blocked && !menu)) return 'waiting';
+  if (held || (blocked && !menu)) return 'waiting';
+  const limitGone = !limit.shown && !menu && readInputLine(stripped) !== null;
+  if (!limitGone && !((limit.shown || menu) && adapter.eligible())) return 'waiting';
   if (passed) {
+    if (limitGone) return endEpisode(state);
     if (now - state.lastSentAt < RESEND_GAP_MS || !(await adapter.isClaude())) return 'waiting';
-    state.lastSentAt = now;
     state.lastProbeAt = now;
+    if ((await adapter.recover()) === false) return 'withheld';
+    state.lastSentAt = now;
     state.waitUntil = Math.max(state.waitUntil, now + RESEND_GAP_MS);
-    await adapter.recover();
     return 'early-resume';
   }
   if (now - state.lastProbeAt >= config.earlyProbeMinutes * 60_000 && adapter.probe.start(config)) state.lastProbeAt = now;
@@ -126,7 +159,11 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
   const text = await adapter.read();
   const stripped = text == null ? null : stripAnsi(text);
   const readable = stripped != null && stripped.trim() !== '';
-  const screenKind = readable ? classifyLimit(stripped, config.customPatterns, config.customTransientPatterns) : null;
+  let screenKind = readable ? classifyLimit(stripped, config.customPatterns, config.customTransientPatterns) : null;
+  if (readable && screenKind === null && state.status === 'waiting' && state.lastKind === 'reset') {
+    const limit = limitOnScreen(stripped, config.customPatterns);
+    if (limit.shown && limit.after.length === 0) screenKind = 'reset';
+  }
   const stuck = readable && !blocked && stuckWorkingEligible(state, stripped, screenKind, config, now, !stoppedEligible);
   const viaStuck = !stoppedEligible && stuck;
   const inStuckEpisode = !stoppedEligible && state.status === 'waiting' && state.lastStuck;
@@ -163,10 +200,10 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
 
     if (viaStuck) state.lastStuck = true;
     if (screenKind === 'transient') {
-      state.nudges++;
-      state.waitUntil = now + transientBackoffMs(state.nudges, config);
+      state.waitUntil = now + transientBackoffMs(state.nudges + 1, config);
       clearStuck(state);
-      await adapter.recover();
+      if ((await adapter.recover()) === false) return 'withheld';
+      state.nudges++;
       return 'retried';
     }
 
@@ -174,11 +211,12 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
       state.waitUntil = now + (config.pollIntervalSeconds || 5) * 1000 * 12;
       return 'max-retries';
     }
+    state.waitUntil = now + 2 * RESEND_GAP_MS;
+    clearStuck(state);
+    if ((await adapter.recover()) === false) return 'withheld';
     state.attempts++;
     state.waitUntil = now + RESEND_GAP_MS;
     state.lastSentAt = now;
-    clearStuck(state);
-    await adapter.recover();
     return 'retried';
   }
 
@@ -196,6 +234,9 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
     state.status = 'waiting';
     state.clearPolls = 0;
     state.lastProbeAt = now;
+    state.seen = [];
+    noteResume(state, limitOnScreen(stripped, config.customPatterns));
+    state.resumeSeen = false;
     return 'waiting';
   }
 

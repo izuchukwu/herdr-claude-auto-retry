@@ -84,14 +84,14 @@ Claude Code's on-screen text is not a stable API, so a phrasing the plugin looks
 ## Claude received the message with its first character missing
 
 - Symptom: the log says `resumed`, but Claude got `ontinue where you left off.` instead of `Continue where you left off.`
-- Cause: Claude Code's vim editor mode (`"editorMode": "vim"`). The Escape that dismisses a menu (sent when the pane is blocked or the limit is a reset) also leaves the input line in NORMAL mode, where the first character of the message runs as a vim command rather than being typed - `C` is change-to-end-of-line, which enters INSERT and lets the rest through as text.
-- The plugin detects this on the echoed input line and retypes the message before submitting; the log records `input repaired (vim normal mode ate the first character)`. If you see the symptom anyway, check that `verifyInput` is not turned off, and that pane reads work (`herdr pane read <pane> --source visible`).
-- A `retryMessage` whose first character is a vim command that does not enter INSERT (`P`, `d`, `y`, ...) mangles differently and is not repairable; start the message with an ordinary word.
+- Cause: Claude Code's vim editor mode (`"editorMode": "vim"`). The Escape that dismisses the limit menu also leaves the input line in NORMAL mode, where the first character of the message runs as a vim command rather than being typed - `C` is change-to-end-of-line, which enters INSERT and lets the rest through as text.
+- The plugin detects this on the echoed input line and retypes the message before submitting; the log records `input repaired (vim normal mode ate the first character)`. If the line is still not exact after that, nothing is submitted.
+- A `retryMessage` whose first character is a vim command that does not enter INSERT (`P`, `d`, `y`, ...) mangles differently and is never submitted; start the message with an ordinary word.
 
-## The message was typed but Claude did not continue
+## The reset time passed but the session was not resumed
 
-- Recovery sends Escape (blocked/reset only), then the message, then Enter as separate keystrokes, with one retype in between if `verifyInput` detects the first character was eaten (see the section above). If Claude is in some other interactive state (a different menu, a permission prompt), the message may not be read as a continuation.
-- Adjust `retryMessage`, or turn `dismissMenu` off if the Escape is interfering.
+- Look for `not resuming yet` or `Enter withheld` in the log; each names the reason. The usual ones are a draft in the input box, an open dialog, or a pane that could not be read (`herdr pane read <pane> --source detection`).
+- It tries again by itself. Clear the draft or close the dialog and it goes through on the next try.
 
 ## `logs` or `status` print JSON
 

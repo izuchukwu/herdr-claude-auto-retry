@@ -24,9 +24,8 @@ The plugin attaches to every Claude pane herdr reports (except panes whose cwd i
 | `customTransientPatterns` | `[]` | Extra regexes treated as a transient server error (short backoff). See below. |
 | `readSource` | `"detection"` | herdr read source: `recent`, `recent-unwrapped`, `visible`, or `detection`. |
 | `readLines` | `40` | Lines read per check. |
-| `dismissMenu` | `true` | Send Escape before resuming, but only when the pane is blocked at a prompt (dismisses the `/rate-limit-options` menu). Never sent to an idle or working pane, where it would interrupt the turn. |
+| `dismissMenu` | `true` | Close the usage-limit menu (`What do you want to do?`) with one Escape before resuming. Escape is sent for no other dialog and never without a menu. With `false`, an open menu stops the resume. |
 | `menuDismissDelayMs` | `300` | Pause after Escape. |
-| `verifyInput` | `true` | On recoveries that sent Escape, read back the `❯` input line before Enter and retype the message once if its first character was eaten (Claude Code's vim editor mode runs it as a command). |
 | `submitDelayMs` | `400` | Pause between typing the message and pressing Enter. |
 | `eligibleStates` | `["idle","blocked","done"]` | Pane states the plugin may send to. `working` is never allowed (it is stripped in validation); a working pane can still arm a wait when a reset limit is its latest output. |
 | `notifyCommand` | `[]` | Command (argv array, no shell) run on usage-limit events: `limit`, `resumed`, `cleared`. It receives `CLAUDE_AUTO_RETRY_EVENT`, `_PANE`, `_MESSAGE`, `_RESUME_AT` (ISO time) and `_ATTEMPT` (`0` for an early resume) in its environment. Output is ignored. |
@@ -49,10 +48,20 @@ An account can start working again long before the reset time on the screen. Set
 - Exit `0` means the account works, so the pane is resumed right away. Anything else means not yet. Write the command so that only a real answer from the model exits `0`, and test the same model the session uses, because some limits are per model.
 - It runs in the background, with stdin closed, output ignored and every `HERDR_*` variable removed. Never more than one runs at a time. Use absolute paths.
 - If the command runs `claude`, turn hooks off for that call (`--safe-mode`). A session hook that reports to a multiplexer could otherwise mistake the probe for the session in the pane.
-- If a probe passes but the pane still shows the limit after the resume, the monitor keeps waiting for the original reset, and probes again one interval later. This does not count towards `maxRetries`.
+- If a probe passes but the pane still shows the limit after the resume, the monitor keeps waiting for the original reset, and probes again one interval later. This does not count towards `maxRetries`. The same goes for a resume that was held back (see below).
 - With probing on, an open limit menu (`What do you want to do?`) is also dismissed at the reset time. With probing off, a pane that herdr reports as `blocked` is left alone until the menu is closed.
 
-With or without a probe, a session that you resume yourself is noticed after six checks in a row without the limit on screen, and reported as `cleared`.
+With or without a probe, a session that you resume yourself is noticed once Claude writes something new after the limit, and reported as `cleared` after six checks in a row. An API error does not count as something new. A limit that is merely hidden, by a dialog, `/model` or a local command, does not count.
+
+The wait is saved in the plugin's state directory, so a restarted monitor picks it up. After a reboot it follows the Claude session to its new terminal.
+
+## When a resume is held back
+
+Before typing, the input box must be empty. Before Enter, the pane is read again, and Enter is pressed only if herdr does not report it as blocked, no dialog is open and the box holds exactly `retryMessage`. Otherwise nothing is submitted:
+
+- Text you are writing is left alone.
+- Text the plugin typed itself is removed again when that is safe.
+- The log says why (`not resuming yet` or `Enter withheld`), no `resumed` event is sent, and nothing counts towards `maxRetries`. The next try is a minute later after the reset, one interval later for a probe, and after the backoff for a server error.
 
 ## Showing the engaged label
 

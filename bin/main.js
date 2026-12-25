@@ -7,10 +7,11 @@ import { dirname, join } from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { createLogger, tailLog } from '../src/logger.js';
 import { createHerdr, isClaudeAgent } from '../src/herdr.js';
-import { createMonitorState, carriedState, processOneTick } from '../src/monitor-core.js';
+import { createMonitorState, carriedState, savedWait, restoreWait, processOneTick } from '../src/monitor-core.js';
 import { recover } from '../src/recovery.js';
 import { runNotify } from '../src/notify.js';
 import { createProbe } from '../src/probe.js';
+import { saveWait, removeWait, takeWait } from '../src/waits.js';
 import { stateDir } from '../src/paths.js';
 import {
   claimSlot, touchRecord, removeRecord, readRecord, listRecords, isFresh, hasActiveMonitor, lockHeldByOther,
@@ -224,6 +225,8 @@ async function monitor() {
   let currentPaneId = initialPaneId;
   let inTick = null;
   let lastResult = null;
+  let waitChecked = false;
+  const typed = { left: false };
 
   const shutdown = async (reason) => {
     if (stopped) return;
@@ -287,12 +290,27 @@ async function monitor() {
       isClaude: async () => isClaudeAgent(pane),
       probe,
       read: async () => herdr.paneRead(pane.pane_id, { source: config.readSource, lines: config.readLines }),
-      recover: async () => recover(herdr, pane.pane_id, config, { blocked: pane.agent_status === 'blocked' || state.lastKind === 'reset', log: (msg) => logger.info(msg) }),
+      recover: async () => recover(herdr, pane.pane_id, config, { typed, log: (msg) => logger.info(msg) }),
     };
 
     try {
+      if (!waitChecked) {
+        const panes = await herdr.paneList();
+        if (panes.some((p) => p.terminal_id === terminalId)) {
+          waitChecked = true;
+          restoreWait(state, takeWait(pane, panes));
+          if (state.status === 'waiting') logger.info(`picked up a saved rate limit wait; ${humanDur(state.waitUntil - Date.now())} left`);
+        }
+      }
       const result = await processOneTick(state, adapter, config);
       consecutiveErrors = 0;
+      try {
+        const wait = savedWait(state);
+        if (wait) saveWait(pane, wait);
+        else if (waitChecked) removeWait(terminalId);
+      } catch (err) {
+        logger.warn(`could not save the rate limit wait: ${err.message}`);
+      }
 
       if (result === 'exit') {
         await shutdown('pane gone');

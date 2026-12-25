@@ -59,12 +59,14 @@ test('adapter lists, gets, and reads panes through the real CLI argv path', asyn
 });
 
 test('recovery emits esc, send-text, enter as separate CLI calls (#7/#19)', async () => {
-  const { sendsPath } = setup({ panes: [CLAUDE_PANE], read: '' });
+  const dialog = ['  What do you want to do?', '  ❯ 1. Stop and wait for limit to reset', '  enter to confirm · esc to cancel'];
+  const { sendsPath } = setup({ panes: [CLAUDE_PANE], screen: { status: 'blocked', transcript: [], dialog } });
   const { createHerdr } = await import(`../src/herdr.js?rec=${Date.now()}`);
   const { recover } = await import(`../src/recovery.js?rec=${Date.now()}`);
   const h = createHerdr();
-  await recover(h, '1-1', { dismissMenu: true, menuDismissDelayMs: 0, submitDelayMs: 0, retryMessage: 'continue please' }, { blocked: true });
+  const sent = await recover(h, '1-1', { dismissMenu: true, menuDismissDelayMs: 0, submitDelayMs: 0, retryMessage: 'continue please' });
 
+  assert.equal(sent, true);
   assert.deepEqual(reads(sendsPath), [
     ['send-keys', '1-1', 'esc'],
     ['send-text', '1-1', 'continue please'],

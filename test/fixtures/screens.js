@@ -1,30 +1,36 @@
-// The shape seen with a weekly limit days from its reset: the limit is the newest output and
-// Claude Code has opened its options menu over the prompt box. herdr reports this as `blocked`.
-export const WEEKLY_LIMIT_LINE = "  ⎿  You've hit your weekly limit · resets Dec 27, 8pm (America/Los_Angeles) · out of usage credits";
+// Captured screens, with only the session name changed. The agent bullet is "●" on Linux and
+// "⏺" on macOS, the box's border carries the session name, and herdr reports both dialogs as `blocked`.
+const NAMED_RULE = `${'─'.repeat(48)} my-session ─`;
 const RULE = '─'.repeat(60);
-export const WEEKLY_LIMIT_IDLE = [
-  '⏺ Done with the last step.', '',
-  '❯ next item', WEEKLY_LIMIT_LINE, '',
-  '✻ Worked for 2s', '',
-  RULE, '❯', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
-].join('\n');
-export const WEEKLY_LIMIT_MENU = [
-  '⏺ Done with the last step.', '',
-  '❯ next item', WEEKLY_LIMIT_LINE, '',
-  '✻ Worked for 2s', '',
-  RULE,
+export const WEEKLY_LIMIT_LINE = "  ⎿  You've hit your weekly limit · resets Dec 27, 8pm (America/Los_Angeles) · out of usage credits";
+const LIMIT = ['● Done with the last step.', '', '❯ next item', WEEKLY_LIMIT_LINE, '     You have a limit reset to use by Dec 24: clau.de/reset', ''];
+const BOX = [
+  NAMED_RULE, '❯', RULE,
+  '  ⏵⏵ bypass permissions on (shift+tab to cycle)                                 ✔ Update installed · /restart to apply',
+  '                                                                                new task? /clear to save 173.3k tokens',
+];
+const MENU = [
+  '❯ /rate-limit-options', '', RULE,
   '  What do you want to do?', '',
   '  ❯ 1. Stop and wait for limit to reset',
-  '    2. Add funds to continue with usage credits',
-  '    3. Upgrade your plan', '',
-  '  Enter to confirm · Esc to cancel',
-].join('\n');
-export const RESUMED_SCREEN = [
-  '❯ next item', WEEKLY_LIMIT_LINE, '',
-  '❯ continue', '',
-  '⏺ Picking up at the next item.', '',
-  RULE, '❯', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
-].join('\n');
+  '    2. Wait here, then continue automatically at Dec 27, 8pm',
+  '    3. Add funds to continue with usage credits', '',
+  '  enter to confirm · esc to cancel', NAMED_RULE,
+];
+const MODEL = [
+  '❯ /model claude-opus-5-6', NAMED_RULE, '', RULE,
+  '  Switch model?', '  Your next response will be slower and use more tokens', '',
+  '  This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets re-read.', '',
+  '  ❯ 1. Yes, switch to Opus 5.6', '    2. No, go back', '',
+  '  enter to confirm · esc to cancel',
+];
+const RESUMED = ['● Back up on Opus 5.6 and Claude Code 2.1.358, and carrying on.', '', '✻ Churned for 4s · done 3:42 AM', ''];
+export const afterLimit = (...lines) => [...LIMIT, ...lines, '', ...BOX].join('\n');
+export const withoutLimit = (...lines) => [...lines, '', ...BOX].join('\n');
+export const WEEKLY_LIMIT_IDLE = [...LIMIT, ...BOX].join('\n');
+export const WEEKLY_LIMIT_MENU = [...LIMIT, ...MENU].join('\n');
+export const MODEL_DIALOG = [...LIMIT, ...MODEL].join('\n');
+export const RESUMED_SCREEN = afterLimit('❯ continue', '', ...RESUMED);
 
 // A real rate-limited pane: the error is the newest output; everything below is chrome.
 export function limitScreen(counter) {

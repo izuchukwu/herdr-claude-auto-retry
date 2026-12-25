@@ -137,9 +137,9 @@ test('a monthly spend cap that quotes a different window\'s reset must not arm t
 test("Claude Code's own auto-continue banner must not double-arm", () => {
   // Claude Code is already holding the turn and will resume itself; a second
   // waiter would fire Escape into its countdown.
-  assert.equal(classifyLimit('Usage limit reached · continuing automatically at 3pm · esc to cancel'), null);
-  assert.equal(classifyLimit('Usage limit reached · continuing automatically when it resets · esc to cancel'), null);
-  assert.equal(classifyLimit('Usage limit reached · continuing shortly · esc to cancel'), null);
+  assert.equal(classifyLimit('Usage limit reached · set to continue automatically at 3pm'), null);
+  assert.equal(classifyLimit('Usage limit reached again · set to continue automatically at 3pm'), null);
+  assert.equal(classifyLimit('Continuing shortly'), null);
   assert.equal(classifyLimit('Your usage limit has reset · press enter to continue'), null);
 });
 

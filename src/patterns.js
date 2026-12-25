@@ -49,7 +49,7 @@ const WINDOW = 6;
 
 const LIMIT_MENU_QUESTION = /what do you want to do\?/i;
 const LIMIT_MENU_OPTION = /stop and wait for limit|upgrade your plan|add funds to continue/i;
-const AUTO_CONTINUE = /usage limit reached\b.*\bcontinuing\b/i;
+const AUTO_CONTINUE = /\b(?:set to continue|continuing|continues) automatically\b|\bcontinuing shortly\b/i;
 
 const TABLE_ROW_SEPARATORS = /[│┃|]/g;
 const TABLE_ROW_START = /^\s*[│┃|]/;
@@ -59,9 +59,10 @@ function isTableRow(line) {
   return (line.match(TABLE_ROW_SEPARATORS) || []).length >= 3;
 }
 
-const OUTPUT_LINE = /^\s*[⏺⎿]/u;
-const AGENT_LINE = /^\s*⏺/u;
-const NON_OUTPUT_LINE = /^\s*[⏺⎿❯>]/u;
+const OUTPUT_LINE = /^(?:\s*[⏺⎿]|●\s)/u;
+const AGENT_LINE = /^(?:\s*⏺|●\s)/u;
+const AGENT_ERROR_LINE = /^\s*[⏺●]\s*API Error\b/iu;
+const NON_OUTPUT_LINE = /^(?:\s*[⏺⎿❯>]|●\s)/u;
 const PROMPT_LINE = /^\s*[❯>]/u;
 const THINKING_LINE = /^\s*\S{0,2}\s*\w+\s+for\s+\d+m?\s?\d*s\b/i;
 
@@ -140,15 +141,23 @@ function hasNearbyMatch(lines, idx, patterns) {
   return false;
 }
 
+function isLimitLine(lines, i) {
+  if (USAGE_WARNING.test(lines[i]) || NOT_A_STOP.test(lines[i]) || isTableRow(lines[i])) return false;
+  return LIMIT_PATTERNS.some((p) => p.test(lines[i])) && hasNearbyMatch(lines, i, RESET_PATTERNS);
+}
+
 function limitedIn(lines, customPatterns) {
   const custom = compile(customPatterns);
   if (custom.length > 0 && custom.some((p) => p.test(lines.join('\n')))) return true;
-  for (let i = 0; i < lines.length; i++) {
-    if (USAGE_WARNING.test(lines[i]) || NOT_A_STOP.test(lines[i])) continue;
-    if (isTableRow(lines[i])) continue;
-    if (LIMIT_PATTERNS.some((p) => p.test(lines[i])) && hasNearbyMatch(lines, i, RESET_PATTERNS)) return true;
-  }
-  return false;
+  return lines.some((_, i) => isLimitLine(lines, i));
+}
+
+export function limitOnScreen(text, customPatterns = []) {
+  const lines = toLines(text);
+  const custom = compile(customPatterns);
+  const at = lines.findLastIndex((l, i) => !PROMPT_LINE.test(l) && (isLimitLine(lines, i) || custom.some((p) => p.test(l))));
+  const bullets = (part) => part.filter((l) => AGENT_LINE.test(l) && !AGENT_ERROR_LINE.test(l)).map((l) => l.trim());
+  return { shown: at >= 0, before: bullets(lines.slice(0, at + 1)), after: bullets(lines.slice(at + 1)) };
 }
 
 export function isRateLimited(text, customPatterns = []) {

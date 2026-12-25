@@ -45,8 +45,8 @@ export function createHerdr() {
     return env?.result?.panes || [];
   }
 
-  async function paneGet(paneId) {
-    const res = await run(['pane', 'get', paneId]);
+  async function paneGet(paneId, { timeoutMs } = {}) {
+    const res = await run(['pane', 'get', paneId], { timeoutMs });
     const env = parseEnvelope(res);
     if (!env || env.error) return null;
     return env.result?.pane || null;

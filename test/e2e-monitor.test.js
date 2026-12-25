@@ -63,7 +63,7 @@ test('monitor: detect -> engage label -> recover (text/enter, no esc) -> clear o
   const t = setup();
   t.setState({
     panes: [{ pane_id: 'w1:p1', terminal_id: 't1', agent: 'claude', agent_status: 'idle', cwd: '/x/proj' }],
-    read: 'API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited',
+    screen: { status: 'idle', transcript: ['API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited'] },
   });
   const proc = spawn(process.execPath, [MAIN, 'monitor', 't1', 'w1:p1'], { env: t.procEnv, stdio: 'ignore' });
   try {
@@ -265,14 +265,14 @@ test('vim mode: the eaten first character is read back and repaired before submi
   const t = setup();
   t.setState({
     panes: [PANE],
-    screen: { status: 'idle', vim: true, mode: 'insert', input: '', submitted: [], transcript: ['⏺ Bash(npm test)', '  ⎿  ok', '', LIMIT_BANNER] },
+    screen: { status: 'idle', vim: true, mode: 'normal', input: '', submitted: [], transcript: ['⏺ Bash(npm test)', '  ⎿  ok', '', LIMIT_BANNER] },
   });
   const proc = spawn(process.execPath, [MAIN, 'monitor', 't1', 'w1:p1'], { env: t.procEnv, stdio: 'ignore' });
   try {
     const submitted = await waitFor(() => (t.screen().submitted.length ? t.screen().submitted : null), 20000);
     assert.deepEqual(submitted, ['Continue where you left off.'], 'Claude receives the message intact');
     const s = t.sends();
-    assert.ok(s.some((c) => c[0] === 'send-keys' && c.includes('esc')), 'a reset recovery sends Escape');
+    assert.ok(!s.some((c) => c[0] === 'send-keys' && c.includes('esc')), 'no menu is open, so no Escape');
     assert.ok(s.some((c) => c[0] === 'send-keys' && c.includes('ctrl+u')), 'the mangled line was cleared');
     assert.equal(s.filter((c) => c[0] === 'send-text').length, 2, 'typed once, then retyped once');
   } finally {
