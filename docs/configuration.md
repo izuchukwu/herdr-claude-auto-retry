@@ -29,8 +29,30 @@ The plugin attaches to every Claude pane herdr reports (except panes whose cwd i
 | `verifyInput` | `true` | On recoveries that sent Escape, read back the `❯` input line before Enter and retype the message once if its first character was eaten (Claude Code's vim editor mode runs it as a command). |
 | `submitDelayMs` | `400` | Pause between typing the message and pressing Enter. |
 | `eligibleStates` | `["idle","blocked","done"]` | Pane states the plugin may send to. `working` is never allowed (it is stripped in validation); a working pane can still arm a wait when a reset limit is its latest output. |
-| `notifyCommand` | `[]` | Command (argv array, no shell) run on usage-limit events: `limit`, `resumed`, `cleared`. It receives `CLAUDE_AUTO_RETRY_EVENT`, `_PANE`, `_MESSAGE`, `_RESUME_AT` (ISO time) and `_ATTEMPT` in its environment. Output is ignored. |
+| `notifyCommand` | `[]` | Command (argv array, no shell) run on usage-limit events: `limit`, `resumed`, `cleared`. It receives `CLAUDE_AUTO_RETRY_EVENT`, `_PANE`, `_MESSAGE`, `_RESUME_AT` (ISO time) and `_ATTEMPT` (`0` for an early resume) in its environment. Output is ignored. |
+| `earlyProbeCommand` | `[]` | Command (argv array, no shell) that checks whether the account works again before the reset time. See below. |
+| `earlyProbeMinutes` | `0` | Minutes between probes while waiting out a usage limit. `0` turns probing off. |
+| `earlyProbeTimeoutSeconds` | `120` | A probe still running after this long is killed, along with its process group (at most `3600`). |
 | `engagedLabel` | `"retry engaged"` | Label reported on a pane while it waits out a limit. See below for showing it. |
+
+## Resuming before the reset
+
+An account can start working again long before the reset time on the screen. Set both `earlyProbeCommand` and `earlyProbeMinutes` to check for that:
+
+```json
+{
+  "earlyProbeCommand": ["/usr/local/bin/my-probe"],
+  "earlyProbeMinutes": 30
+}
+```
+
+- Exit `0` means the account works, so the pane is resumed right away. Anything else means not yet. Write the command so that only a real answer from the model exits `0`, and test the same model the session uses, because some limits are per model.
+- It runs in the background, with stdin closed, output ignored and every `HERDR_*` variable removed. Never more than one runs at a time. Use absolute paths.
+- If the command runs `claude`, turn hooks off for that call (`--safe-mode`). A session hook that reports to a multiplexer could otherwise mistake the probe for the session in the pane.
+- If a probe passes but the pane still shows the limit after the resume, the monitor keeps waiting for the original reset, and probes again one interval later. This does not count towards `maxRetries`.
+- With probing on, an open limit menu (`What do you want to do?`) is also dismissed at the reset time. With probing off, a pane that herdr reports as `blocked` is left alone until the menu is closed.
+
+With or without a probe, a session that you resume yourself is noticed after six checks in a row without the limit on screen, and reported as `cleared`.
 
 ## Showing the engaged label
 

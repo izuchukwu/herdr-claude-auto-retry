@@ -24,6 +24,9 @@ export const DEFAULT_CONFIG = {
   eligibleStates: ['idle', 'blocked', 'done'],
   engagedLabel: 'retry engaged',
   notifyCommand: [],
+  earlyProbeCommand: [],
+  earlyProbeMinutes: 0,
+  earlyProbeTimeoutSeconds: 120,
 };
 
 const SELECTABLE_STATES = ['idle', 'blocked', 'done', 'unknown'];
@@ -35,6 +38,10 @@ function configPath() {
 
 function validNumber(val, min, fallback) {
   return typeof val === 'number' && Number.isFinite(val) && val >= min ? val : fallback;
+}
+
+function validCommand(cmd) {
+  return Array.isArray(cmd) && cmd.every((a) => typeof a === 'string' && a) ? cmd : [];
 }
 
 function validPatternArray(arr, fallback) {
@@ -83,9 +90,13 @@ function validate(cfg) {
     if (cfg.eligibleStates.length === 0) cfg.eligibleStates = [...DEFAULT_CONFIG.eligibleStates];
   }
 
-  if (!Array.isArray(cfg.notifyCommand) || !cfg.notifyCommand.every((a) => typeof a === 'string' && a)) {
-    cfg.notifyCommand = [];
-  }
+  cfg.notifyCommand = validCommand(cfg.notifyCommand);
+  cfg.earlyProbeCommand = validCommand(cfg.earlyProbeCommand);
+  cfg.earlyProbeMinutes = validNumber(cfg.earlyProbeMinutes, 0, DEFAULT_CONFIG.earlyProbeMinutes);
+  cfg.earlyProbeTimeoutSeconds = Math.min(
+    validNumber(cfg.earlyProbeTimeoutSeconds, 1, DEFAULT_CONFIG.earlyProbeTimeoutSeconds),
+    3600,
+  );
   cfg.customPatterns = validPatternArray(cfg.customPatterns, DEFAULT_CONFIG.customPatterns);
   cfg.customTransientPatterns = validPatternArray(cfg.customTransientPatterns, DEFAULT_CONFIG.customTransientPatterns);
   return cfg;

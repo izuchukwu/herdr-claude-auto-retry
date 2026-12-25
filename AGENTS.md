@@ -21,6 +21,7 @@ A [herdr](https://herdr.dev) plugin that auto-resumes Claude Code panes after an
 - `src/monitor-core.js` - the transport-agnostic rate-limit state machine (the unit-tested core).
 - `src/herdr.js` - the herdr CLI adapter.
 - `src/registry.js` - atomic per-`terminal_id` monitor lock (exactly one monitor per pane).
+- `src/probe.js` - the optional early probe: one background child at a time, hard timeout, process-group kill (D39).
 - `src/{patterns,time-parser}.js` - detection and reset-time math.
 - **This repo is public and its fixtures are screenshots of real sessions.** Never paste a live pane capture in verbatim: keep the shape, replace the content. `scripts/scan-private.mjs` is the guard (generic patterns shipped; maintainer names in a gitignored `.private-markers`). Gitignored files that matter - `PROGRESS.md`, `.private-markers` - are symlinks into a private repo, so they are backed up without ever entering this history.
 - `scripts/{release,changelog}.mjs` - the local half of the release; `.github/workflows/release.yml` is the remote half, triggered by the tag push. **A plain `herdr plugin install` takes the default branch, so pushing `main` is the release** and the only rollback is a revert. `plugin install --ref <branch|tag>` fetches a specific ref instead, which is what makes `next` a staging channel and lets a user pin a tag; there is still no `plugin update`, so refreshing means reinstalling.
@@ -40,7 +41,7 @@ A [herdr](https://herdr.dev) plugin that auto-resumes Claude Code panes after an
 - The monitor claims its lock atomically (`claimSlot`, O_EXCL) at boot and exits if another live monitor owns the terminal; this prevents the double-monitor TOCTOU (D7). `spawnMonitor`'s pre-check is only an optimization.
 - **A monitor process is routinely replaced, not long-lived**: any freeze past `STALE_MS` (60s, e.g. the machine sleeping) makes its lock reclaimable and the next sweep respawns the fleet. Anything that must outlive one process goes in the lock record via `carriedState` (D19), never in a process-local variable. Never prune a stale record just for being stale - it is the handoff, and `claimSlot` removes the record it replaces, so a successor must `readRecord` before claiming.
 - `logger.js` names files by local date, never `toISOString()`: entries are stamped in local time, so a UTC filename throws every evening entry west of UTC into the next day's file and the log reads as if it jumped backwards.
-- `herdr.paneRead` returns `null` on a failed read; `monitor-core` must never treat null/empty as "limit cleared", and must not read the pane while merely waiting before the deadline (D7).
+- `herdr.paneRead` returns `null` on a failed read; `monitor-core` must never treat null/empty as "limit cleared" (D7). A `reset` wait reads the pane on every poll to notice a manual resume; a `transient` wait does not read before its deadline (D39).
 - herdr response envelopes are `{ result: { pane | panes | ... } }`; `pane read` returns raw text, not JSON.
 - herdr pane ids look like `w653bef821f1951:p1` and terminal ids like `term_...`. Keep id handling format-agnostic (pass the opaque strings straight back); `registry.js` sanitizes `:` in lock filenames.
 - herdr runs plugin commands with no shell and the server PATH; never assume `node` (or any tool) is on PATH. Go through `launch.sh` (D5).

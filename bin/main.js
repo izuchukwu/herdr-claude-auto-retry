@@ -10,6 +10,7 @@ import { createHerdr, isClaudeAgent } from '../src/herdr.js';
 import { createMonitorState, carriedState, processOneTick } from '../src/monitor-core.js';
 import { recover } from '../src/recovery.js';
 import { runNotify } from '../src/notify.js';
+import { createProbe } from '../src/probe.js';
 import { stateDir } from '../src/paths.js';
 import {
   claimSlot, touchRecord, removeRecord, readRecord, listRecords, isFresh, hasActiveMonitor, lockHeldByOther,
@@ -214,6 +215,8 @@ async function monitor() {
   }
 
   const herdr = createHerdr();
+  const probe = createProbe(logger);
+  process.on('exit', () => probe.cancel());
   let consecutiveErrors = 0;
   let stopped = false;
   let engaged = false;
@@ -282,6 +285,7 @@ async function monitor() {
       eligible: () => config.eligibleStates.includes(pane.agent_status),
       blocked: () => pane.agent_status === 'blocked',
       isClaude: async () => isClaudeAgent(pane),
+      probe,
       read: async () => herdr.paneRead(pane.pane_id, { source: config.readSource, lines: config.readLines }),
       recover: async () => recover(herdr, pane.pane_id, config, { blocked: pane.agent_status === 'blocked' || state.lastKind === 'reset', log: (msg) => logger.info(msg) }),
     };
@@ -307,6 +311,10 @@ async function monitor() {
         const next = humanDur(state.waitUntil - Date.now());
         logger.info(isTransient ? `nudged (attempt ${state.nudges}); next retry in ${next}` : `resumed (attempt ${state.attempts})`);
         if (!isTransient) runNotify(config, logger, 'resumed', { paneId: pane.pane_id, attempt: state.attempts });
+      }
+      if (result === 'early-resume') {
+        logger.info(`resumed early; the reset is still ${humanDur(state.waitUntil - Date.now())} away`);
+        runNotify(config, logger, 'resumed', { paneId: pane.pane_id, attempt: 0 });
       }
       if (result === 'user-continued') {
         logger.info(isTransient ? 'server error cleared; monitoring' : 'limit cleared; monitoring');

@@ -47,6 +47,10 @@ const TRANSIENT_PATTERNS = [
 
 const WINDOW = 6;
 
+const LIMIT_MENU_QUESTION = /what do you want to do\?/i;
+const LIMIT_MENU_OPTION = /stop and wait for limit|upgrade your plan|add funds to continue/i;
+const AUTO_CONTINUE = /usage limit reached\b.*\bcontinuing\b/i;
+
 const TABLE_ROW_SEPARATORS = /[│┃|]/g;
 const TABLE_ROW_START = /^\s*[│┃|]/;
 
@@ -94,9 +98,22 @@ export function latestOutputBlock(text) {
   return bounds ? lines.slice(bounds.start, bounds.end + 1).join('\n') : null;
 }
 
-function detectionRegion(lines) {
+function liveRegion(lines) {
   const bounds = outputBlockBounds(lines);
-  return lines.slice(bounds ? bounds.start : 0).filter((l) => !PROMPT_LINE.test(l));
+  return lines.slice(bounds ? bounds.start : 0);
+}
+
+function detectionRegion(lines) {
+  return liveRegion(lines).filter((l) => !PROMPT_LINE.test(l));
+}
+
+export function isLimitMenu(text) {
+  const region = liveRegion(toLines(text)).join('\n');
+  return LIMIT_MENU_QUESTION.test(region) && LIMIT_MENU_OPTION.test(region);
+}
+
+export function isAutoContinuing(text) {
+  return AUTO_CONTINUE.test(liveRegion(toLines(text)).join('\n'));
 }
 
 function compile(customPatterns) {

@@ -412,9 +412,9 @@ test('failed read (null) at the deadline stays waiting', async () => {
   assert.equal(a.recovered, 0);
 });
 
-test('does not read the pane while waiting before the deadline', async () => {
+test('does not read the pane while backing off from a transient error', async () => {
   const state = createMonitorState();
-  const a = adapter({ text: LIMIT_TEXT });
+  const a = adapter({ text: TRANSIENT_TEXT });
   await processOneTick(state, a, CONFIG, 0); // detect -> waiting
   let reads = 0;
   a.read = async () => {

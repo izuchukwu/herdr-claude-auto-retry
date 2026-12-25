@@ -6,6 +6,8 @@ Notable changes, newest first. This project follows [Semantic Versioning](https:
 
 - Dated resets (`resets Aug 7 at 8pm (America/Los_Angeles)`, shown when a weekly limit resets more than a day out) are detected and waited out to that date, instead of being missed or falling back to five hours.
 - After Escape, if a menu is still on screen, Enter is never pressed, so a menu option such as `Upgrade your plan` can never be confirmed by a resume.
+- A session that you resume before the reset time is noticed within about 30 seconds and reported as `cleared`. Previously the monitor did not look at the pane again until the reset time, which can be days away for a weekly limit.
+- Optional `earlyProbeCommand` and `earlyProbeMinutes` check in the background whether the account works again before the reset time, and resume the session if it does. Off by default. With probing on, an open limit menu no longer stops the resume.
 - Optional `notifyCommand` runs a command on `limit`, `resumed` and `cleared` events, with the details in `CLAUDE_AUTO_RETRY_*` environment variables.
 
 ## [1.3.0] - 2026-09-02

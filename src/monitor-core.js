@@ -1,14 +1,18 @@
 
 import { createHash } from 'node:crypto';
-import { stripAnsi, classifyLimit, findRateLimitMessage, agentErrorBlock, limitInLatestBlock, latestOutputBlock } from './patterns.js';
+import { stripAnsi, classifyLimit, findRateLimitMessage, agentErrorBlock, limitInLatestBlock, latestOutputBlock, isLimitMenu, isAutoContinuing } from './patterns.js';
 import { parseResetTime, calculateWaitMs } from './time-parser.js';
+import { earlyProbeEnabled } from './probe.js';
+
+export const CLEAR_POLLS = 6;
+const RESEND_GAP_MS = 30_000;
 
 export function createMonitorState(carried) {
   const state = {
     status: 'monitoring', waitUntil: 0, attempts: 0,
     lastRateLimitMessage: null, lastKind: null, lastStuck: false,
     nudges: 0, frozenMs: 0, stuckSig: null, lastTickAt: 0,
-    armSig: null,
+    armSig: null, clearPolls: 0, lastProbeAt: 0, lastSentAt: 0,
   };
   if (!carried || typeof carried !== 'object') return state;
   if (Number.isFinite(carried.nudges) && carried.nudges >= 0) state.nudges = Math.floor(carried.nudges);
@@ -66,10 +70,55 @@ function stuckWorkingEligible(state, stripped, screenKind, config, now, watching
   return state.frozenMs >= (config.stuckWorkingMinutes || 5) * 60_000;
 }
 
+function endEpisode(state) {
+  state.status = 'monitoring';
+  state.attempts = 0;
+  state.nudges = 0;
+  state.lastStuck = false;
+  state.clearPolls = 0;
+  clearStuck(state);
+  return 'user-continued';
+}
+
+async function tickBeforeReset(state, adapter, config, now) {
+  const blocked = !!(adapter.blocked && adapter.blocked());
+  const text = await adapter.read();
+  const stripped = text == null ? '' : stripAnsi(text);
+  if (stripped.trim() === '') {
+    state.clearPolls = 0;
+    return 'waiting';
+  }
+
+  const limited = classifyLimit(stripped, config.customPatterns, config.customTransientPatterns) === 'reset';
+  const menu = isLimitMenu(stripped);
+  const held = isAutoContinuing(stripped);
+  if (!limited && !blocked && !menu && !held) {
+    state.clearPolls++;
+    return state.clearPolls >= CLEAR_POLLS ? endEpisode(state) : 'waiting';
+  }
+  state.clearPolls = 0;
+
+  if (!adapter.probe || !earlyProbeEnabled(config)) return 'waiting';
+  const passed = adapter.probe.takePass();
+  if (!limited || held || !adapter.eligible() || (blocked && !menu)) return 'waiting';
+  if (passed) {
+    if (now - state.lastSentAt < RESEND_GAP_MS || !(await adapter.isClaude())) return 'waiting';
+    state.lastSentAt = now;
+    state.lastProbeAt = now;
+    state.waitUntil = Math.max(state.waitUntil, now + RESEND_GAP_MS);
+    await adapter.recover();
+    return 'early-resume';
+  }
+  if (now - state.lastProbeAt >= config.earlyProbeMinutes * 60_000 && adapter.probe.start(config)) state.lastProbeAt = now;
+  return 'waiting';
+}
+
 export async function processOneTick(state, adapter, config, now = Date.now()) {
   if (!adapter.exists()) return 'exit';
 
-  if (state.status === 'waiting' && now < state.waitUntil) return 'waiting';
+  if (state.status === 'waiting' && now < state.waitUntil) {
+    return state.lastKind === 'reset' ? tickBeforeReset(state, adapter, config, now) : 'waiting';
+  }
 
   const stoppedEligible = adapter.eligible();
   const blocked = !!(adapter.blocked && adapter.blocked());
@@ -95,16 +144,10 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
   if (state.status === 'waiting' && !kindSwitch) {
     if (!readable) return 'waiting';
 
-    if (blocked && screenKind !== null) return 'waiting';
+    const limitMenu = blocked && screenKind === 'reset' && earlyProbeEnabled(config) && isLimitMenu(stripped);
+    if (blocked && screenKind !== null && !limitMenu) return 'waiting';
     const resumed = !actionable || (!stoppedEligible && !inStuckEpisode && screenKind !== 'reset');
-    if (resumed) {
-      state.status = 'monitoring';
-      state.attempts = 0;
-      state.nudges = 0;
-      state.lastStuck = false;
-      clearStuck(state);
-      return 'user-continued';
-    }
+    if (resumed) return endEpisode(state);
 
     if (!(await adapter.isClaude())) {
       state.waitUntil = now + (config.pollIntervalSeconds || 5) * 1000 * 6;
@@ -132,7 +175,8 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
       return 'max-retries';
     }
     state.attempts++;
-    state.waitUntil = now + 30_000;
+    state.waitUntil = now + RESEND_GAP_MS;
+    state.lastSentAt = now;
     clearStuck(state);
     await adapter.recover();
     return 'retried';
@@ -150,6 +194,8 @@ export async function processOneTick(state, adapter, config, now = Date.now()) {
       state.waitUntil = now + calculateWaitMs(parsed, config.marginSeconds, config.fallbackWaitHours, new Date(now));
     }
     state.status = 'waiting';
+    state.clearPolls = 0;
+    state.lastProbeAt = now;
     return 'waiting';
   }
 
